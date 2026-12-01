@@ -631,6 +631,10 @@ def cmd_setup(args):
     if not token:
         sys.exit("No token received")
     print("Read %d characters from %s, starting %s..." % (len(token), src, token[:4]))
+    if token.startswith("EAA"):   # Facebook Login / Graph API Explorer token: graph.instagram.com rejects it
+        sys.exit("This is a Facebook Login token (starts with EAA). This tool needs an Instagram Login token "
+                 "(starts with IG): in your app open Instagram > API setup with Instagram login > Generate token. "
+                 "See SETUP.md, 'Already have some of this?'")
     cfg = {"access_token": token, "api_version": ""}
     try:
         me = api(cfg, "GET", "me", fields="user_id,username,account_type")

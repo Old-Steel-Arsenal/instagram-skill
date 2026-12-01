@@ -68,6 +68,13 @@ code, text = doctor_with("content_publishing_limit")
 assert code == 1 and "✗ instagram_business_content_publish" in text, text
 os.unlink(ig.CONFIG)
 
+# setup refuses a Facebook Login token (EAA...) before any network call
+import types  # noqa: E402
+ig.clipboard = lambda: "EAAGabc123"
+ig.api = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network called"))
+with contextlib.redirect_stdout(io.StringIO()):
+    refused(lambda: ig.cmd_setup(types.SimpleNamespace(clipboard=True)), "Facebook Login token")
+
 # caption limits
 assert ig.caption_spec_issues("#a " * 31)[0] and not ig.caption_spec_issues("ok #a @b")[0]
 print("ok")

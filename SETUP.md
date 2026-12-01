@@ -6,6 +6,22 @@ In Claude Code you can just say **"set up instagram"** and Claude walks you thro
 
 Each step ends with a **✓ Check**: don't move on until it's true.
 
+## Already have some of this?
+
+Run step 0 (`doctor`) first in every case, then jump in here:
+
+| You already have | Start at |
+|---|---|
+| An **Instagram Login token** (starts with `IG`, from "API setup with Instagram login") | Step 6, part 2: copy it, run `setup --clipboard`, then step 7 |
+| A Meta app with the **Instagram** use case, account already connected | Step 4 (check the permissions), then step 6 |
+| A Meta app, but **without** the Instagram use case | App dashboard → **Add use case** → "Manage messaging & content on Instagram", then step 4 |
+| A Meta **developer account**, no app yet | Step 3 |
+| A **Facebook Login token** (starts with `EAA`, e.g. from Graph API Explorer or a Page integration) | Won't work here: this tool talks to `graph.instagram.com`, which only takes Instagram Login tokens. In the same app add the Instagram use case and do steps 4–6. |
+
+Two things to know if you reuse an existing app:
+- A token only carries the permissions that were ticked **when it was generated**. If `doctor` shows ✗ on a permission, add it (step 4) and generate a **new** token (step 6). An old token won't pick it up.
+- If the app is in Development mode, only accounts with a role on it work. Your account must be the admin, a developer or an Instagram tester (step 5).
+
 ---
 
 ## Step 0 – Tools on this computer
