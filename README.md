@@ -16,7 +16,7 @@ git clone https://github.com/Old-Steel-Arsenal/instagram-skill ~/.claude/skills/
 brew install ffmpeg cloudflared
 ```
 
-Then follow [SETUP.md](SETUP.md) to get a token.
+Then get a token: in Claude Code say **"set up instagram"** and Claude walks you through it one step at a time, or follow [SETUP.md](SETUP.md) yourself. `python3 instagram.py doctor` checks tools, token and every permission and says what to fix.
 
 ## Use
 

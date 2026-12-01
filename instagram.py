@@ -3,6 +3,7 @@
 
   python3 instagram.py setup                                   # paste the long-lived token once (hidden input)
   python3 instagram.py status                                  # account, token age, 24 h publishing quota
+  python3 instagram.py doctor                                  # setup checklist: tools, token, each permission
   python3 instagram.py reel <video> --caption-file F [--cover C] [--go]   # Reel; dry run without --go
   python3 instagram.py carousel <img> <img>... --caption-file F [--go]   # 2-20 photos
   python3 instagram.py media [N]                               # newest N posts with shortcodes
@@ -612,14 +613,21 @@ def clean_token(raw):
     return re.sub(r"[^A-Za-z0-9_\-|.]", "", raw)
 
 
-def cmd_setup(_args):
-    print("Paste the long-lived Instagram token from the Meta app dashboard (input hidden) and press Enter,")
-    print("or copy it first and just press Enter to read it from the clipboard:")
-    token = clean_token(getpass.getpass("token: "))
-    src = "input"
+def clipboard():
+    for cmd in (["pbpaste"], ["wl-paste", "-n"], ["xclip", "-o", "-selection", "clipboard"]):
+        if shutil.which(cmd[0]):
+            return subprocess.run(cmd, capture_output=True, text=True).stdout
+    sys.exit("No clipboard tool found (pbpaste / wl-paste / xclip); run `setup` in a terminal and paste instead")
+
+
+def cmd_setup(args):
+    token, src = "", "clipboard"
+    if not args.clipboard:   # --clipboard: an agent can store the token without it ever passing through a chat
+        print("Paste the long-lived Instagram token from the Meta app dashboard (input hidden) and press Enter,")
+        print("or copy it first and just press Enter to read it from the clipboard:")
+        token, src = clean_token(getpass.getpass("token: ")), "input"
     if not token:
-        token = clean_token(subprocess.run(["pbpaste"], capture_output=True, text=True).stdout)
-        src = "clipboard"
+        token, src = clean_token(clipboard()), "clipboard"
     if not token:
         sys.exit("No token received")
     print("Read %d characters from %s, starting %s..." % (len(token), src, token[:4]))
@@ -633,6 +641,57 @@ def cmd_setup(_args):
     save_config(cfg)
     print("Saved to %s (mode 600): @%s  id %s  type %s"
           % (CONFIG, me.get("username"), me["user_id"], me.get("account_type")))
+
+
+TOOLS = [("ffprobe", "brew install ffmpeg", "reel"), ("ffmpeg", "brew install ffmpeg", "reel"),
+         ("cloudflared", "brew install cloudflared", "reel, carousel"), ("curl", "install curl", "reel, carousel"),
+         ("dig", "install bind / dnsutils", "reel, carousel"), ("sips", "macOS only", "carousel image checks")]
+# (permission, what needs it, probe) - each probe is the cheapest read that needs only that permission
+PERMS = [
+    ("instagram_business_basic", "everything", lambda c: api(c, "GET", "me", fields="username")),
+    ("instagram_business_content_publish", "reel, carousel, status",
+     lambda c: api(c, "GET", "%s/content_publishing_limit" % c["ig_user_id"], fields="quota_usage")),
+    ("instagram_business_manage_comments", "comments, reply, hide/delete-comment, commenting",
+     lambda c: [api(c, "GET", "%s/comments" % m["id"], fields="id", limit=1)
+                for m in api(c, "GET", "me/media", fields="id", limit=1).get("data", [])]),
+    ("instagram_business_manage_insights", "insights, account",
+     lambda c: api(c, "GET", "%s/insights" % c["ig_user_id"], metric="reach", period="day",
+                   metric_type="total_value", since=int(time.time()) - 2 * 86400, until=int(time.time()) - 86400)),
+    ("instagram_business_manage_messages", "dms, thread, dm",
+     lambda c: api(c, "GET", "me/conversations", platform="instagram", fields="id", limit=1)),
+]
+
+
+def cmd_doctor(_args):
+    """Setup checklist: ✓ / ✗ per item with the fix. Exit 1 if anything needed for posting is missing."""
+    bad = False
+    print("Tools")
+    for tool, fix, used in TOOLS:
+        ok = bool(shutil.which(tool))
+        bad |= not ok and tool != "sips"
+        print("  %s %-12s %s" % ("✓" if ok else "✗", tool, "" if ok else "missing (%s; needed for %s)" % (fix, used)))
+    print("Token")
+    if not os.path.exists(CONFIG):
+        print("  ✗ no token at %s: follow SETUP.md, then `instagram.py setup`" % CONFIG)
+        sys.exit(1)
+    cfg = load_config()
+    age = (datetime.now(timezone.utc) - datetime.fromisoformat(cfg["token_saved_at"])).days if cfg.get("token_saved_at") else None
+    print("  ✓ @%s, saved %s days ago%s" % (cfg.get("username"), age,
+                                            " (refreshed automatically after 20; dies at 60 if unused)" if age is not None else ""))
+    print("Permissions")
+    for perm, used, probe_fn in PERMS:
+        try:
+            probe_fn(cfg)
+            print("  ✓ %-38s %s" % (perm, used))
+        except RuntimeError as e:
+            msg = str(e)
+            hint = ("token expired or revoked: generate a new one, run setup" if "code 190" in msg else
+                    "not granted: add it in the Meta app (Instagram > API setup), generate a new token, run setup")
+            print("  ✗ %-38s %s\n      %s\n      %s" % (perm, used, hint, msg[:160]))
+            bad |= perm in ("instagram_business_basic", "instagram_business_content_publish")
+            if "code 190" in msg:
+                break
+    sys.exit(1 if bad else 0)
 
 
 def cmd_status(_args):
@@ -788,8 +847,11 @@ def cmd_dm(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("setup").set_defaults(fn=cmd_setup)
+    su = sub.add_parser("setup", help="store the token")
+    su.add_argument("--clipboard", action="store_true", help="read the token from the clipboard, no prompt")
+    su.set_defaults(fn=cmd_setup)
     sub.add_parser("status").set_defaults(fn=cmd_status)
+    sub.add_parser("doctor", help="check tools, token and every permission; says what to fix").set_defaults(fn=cmd_doctor)
 
     def caption_args(p):
         g = p.add_mutually_exclusive_group(required=True)

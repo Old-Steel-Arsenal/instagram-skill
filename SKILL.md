@@ -1,15 +1,31 @@
 ---
 name: instagram
-description: Control an Instagram professional account through the official Graph API - account and quota status, post Reels, post photo carousels, list posts, read comments, reply under a comment, per-post metrics. No business rules built in - give it a video or images and a caption. Use for instagram, IG post, ins 发帖, ins 评论, reply to Instagram comments, Instagram insights, IG API.
+description: Control an Instagram professional account through the official Graph API - post Reels and photo carousels, read/reply/hide/delete comments, turn comments on or off, read and answer DMs, per-post and account metrics with follower demographics. Also walks a user through first-time setup (Meta app, permissions, token) step by step. No business rules built in. Use for instagram, IG post, ins 发帖, ins 评论, ins 私信, set up instagram, 配置 ins, Instagram insights, IG API.
 ---
 
 # Instagram (Graph API)
 
-Script: `~/.claude/skills/instagram/instagram.py`. Python stdlib only, plus ffprobe/ffmpeg (Reels) and cloudflared (temporary public URL). The token lives in `~/.config/instagram-skill/config.json` (mode 600; override with `INSTAGRAM_CONFIG`). First-time setup: `SETUP.md` in this folder.
+Script: `~/.claude/skills/instagram/instagram.py`. Python stdlib only, plus ffprobe/ffmpeg (Reels) and cloudflared (temporary public URL). The token lives in `~/.config/instagram-skill/config.json` (mode 600; override with `INSTAGRAM_CONFIG`).
+
+**Before any other command, run `instagram.py doctor`.** If it reports no token, an expired token (`code 190`) or a ✗ permission the task needs, do the guided setup below first.
+
+## Guided setup (hand-hold the user)
+
+Use when the user asks to set up Instagram, or `doctor` shows something missing. Steps, wording and the error table are in `SETUP.md` in this folder: read it first and follow its numbering. How to run it:
+
+- **One step per message.** Give only the current step: where to click, in plain words, in the user's language. End with its **✓ Check** as a question ("Do you see …?"), then wait. Never dump the whole guide at once.
+- **Start where they are.** Run `doctor` first and skip what is already done: tools present, token present, permissions granted. If only a permission is missing, jump to step 4, then 6.
+- **Verify, don't trust.** After step 0, 6 and 7, run `doctor` yourself and read the result back. After step 6 the proof is `doctor` showing `@username`.
+- **Meta's dashboard changes often.** If what they see doesn't match the step, ask for a screenshot and adapt the step to what's actually on screen. Don't insist on the guide's button names.
+- **The user does every login, consent and click in Meta and Instagram themselves.** Never ask for their Facebook or Instagram password. Don't tick permissions or accept terms for them. You may open the right page for them in a browser.
+- **The token never goes through the chat.** Tell them to copy it, then run `instagram.py setup --clipboard` yourself (it prints only the first 4 characters). If they paste a token into the chat anyway: don't repeat it, store it with `setup --clipboard` once they have copied it, and tell them to generate a new token later, since the chat now holds it.
+- Step 8 (Live mode) only matters for reading other people's comments and DMs; offer it, don't force it.
+- Finish with `doctor` all ✓ for what they need, then show one harmless read (`media 3`) so they see it work.
 
 ```
-python3 instagram.py setup                    # paste the token (hidden), or press Enter to read the clipboard
+python3 instagram.py setup [--clipboard]      # store the token: hidden prompt, or straight from the clipboard
 python3 instagram.py status                   # account, token date, 24 h API publishing quota
+python3 instagram.py doctor                   # setup checklist: tools, token, each permission, with fixes
 python3 instagram.py reel <video> --caption-file caption.txt [--cover cover.jpg] [--collab USER...] [--go]
 python3 instagram.py carousel a.jpg b.jpg ... --caption-file caption.txt [--containers-only | --go]
 python3 instagram.py media [N]                # newest N posts: date, shortcode, type, first caption line
