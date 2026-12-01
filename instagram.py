@@ -9,6 +9,9 @@
   python3 instagram.py comments <shortcode>                    # comments + replies on one post
   python3 instagram.py reply <shortcode> <username> "text" [--match S] [--go]
   python3 instagram.py insights <shortcode>                    # views/reach/likes/saves/shares... of one post
+  python3 instagram.py account [--days N] [--demographics ...] # account totals + follower demographics
+  python3 instagram.py commenting/hide-comment/delete-comment  # comment moderation ([--go])
+  python3 instagram.py dms / thread <user> / dm <user> "text"  # DMs; dm only within 24 h of their message
 
 Meta only pulls video/image URLs from the public internet, so publishing serves the files for a few
 minutes through a cloudflared quick tunnel under a random path, then shuts it down.
@@ -479,6 +482,128 @@ def post_insights(cfg, mid, metrics=POST_METRICS):
         return out
 
 
+ACCOUNT_METRICS = ["reach", "views", "accounts_engaged", "total_interactions", "likes", "comments", "shares",
+                   "saves", "profile_links_taps", "follows_and_unfollows", "profile_views", "website_clicks"]
+
+
+def account_insights(cfg, days=7):
+    """Account totals over the last `days` (≤30, Meta's since/until cap). One call per metric so a metric Meta
+    rejects doesn't sink the rest. follows_and_unfollows is split into follows / unfollows."""
+    until = int(time.time())
+    since = until - min(days, 30) * 86400
+    out = {}
+    for metric in ACCOUNT_METRICS:
+        extra = {"breakdown": "follow_type"} if metric == "follows_and_unfollows" else {}
+        try:
+            r = api(cfg, "GET", "%s/insights" % cfg["ig_user_id"], metric=metric, period="day",
+                    metric_type="total_value", since=since, until=until, **extra)
+        except RuntimeError as e:
+            out[metric] = "error: %s" % str(e)[:100]
+            continue
+        for d in r.get("data", []):
+            tv = d.get("total_value") or {}
+            if extra:
+                for b in (tv.get("breakdowns") or [{}])[0].get("results", []):
+                    out[{"FOLLOWER": "follows", "NON_FOLLOWER": "unfollows"}.get(
+                        b["dimension_values"][0], b["dimension_values"][0].lower())] = b["value"]
+            else:
+                out[metric] = tv.get("value")
+    return out
+
+
+def follower_demographics(cfg, breakdown, timeframe="this_month"):
+    """Follower split by age / gender / country / city: {dimension: count}."""
+    r = api(cfg, "GET", "%s/insights" % cfg["ig_user_id"], metric="follower_demographics", period="lifetime",
+            metric_type="total_value", breakdown=breakdown, timeframe=timeframe)
+    res = (((r.get("data") or [{}])[0].get("total_value") or {}).get("breakdowns") or [{}])[0].get("results", [])
+    return {",".join(x["dimension_values"]): x["value"] for x in res}
+
+
+# ---------- posts: comments switch, hide / delete comments ----------
+# Deleting a post needs Instagram API with Facebook Login, and no login can edit a published caption:
+# with this token the only change to a post itself is turning comments on or off.
+
+def set_commenting(cfg, shortcode, enabled):
+    return api(cfg, "POST", media_id_for(cfg, shortcode), comment_enabled="true" if enabled else "false")
+
+
+def one_comment(cfg, shortcode, username, match=None):
+    hits = find_comment(cfg, media_id_for(cfg, shortcode), username.lstrip("@"), match)
+    if len(hits) != 1:
+        raise SystemExit("@%s has %d matching comments on %s; add --match with part of the comment text"
+                         % (username.lstrip("@"), len(hits), shortcode))
+    return hits[0]
+
+
+# ---------- direct messages ----------
+# Sending is only allowed inside 24 h of the person's last message to us (Meta's messaging window).
+
+DM_WINDOW = 24 * 3600
+MAX_DM_BYTES = 1000
+
+
+def api_json(cfg, path, body):
+    """POST a JSON body with a Bearer token (the messaging endpoints take JSON, not form fields)."""
+    ver = cfg.get("api_version", "")
+    url = "%s/%s%s" % (GRAPH, ver + "/" if ver else "", path.lstrip("/"))
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers={
+        "Authorization": "Bearer %s" % cfg["access_token"], "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("Instagram API POST %s failed: %s" % (path, e.read().decode(errors="replace")[:300]))
+
+
+def conversations(cfg):
+    return list(paged(cfg, "me/conversations", platform="instagram",
+                      fields="id,updated_time,participants,messages.limit(1){created_time,from,message}"))
+
+
+def other_party(cfg, conv):
+    return next((p for p in (conv.get("participants") or {}).get("data", [])
+                 if p.get("username") != cfg.get("username")), {})
+
+
+def find_conversation(cfg, username):
+    u = username.lstrip("@").lower()
+    hits = [c for c in conversations(cfg) if other_party(cfg, c).get("username", "").lower() == u]
+    if not hits:
+        raise SystemExit("no conversation with @%s (they have to message the account first)" % u)
+    return hits[0]
+
+
+def thread(cfg, conv_id, n=20):
+    r = api(cfg, "GET", conv_id, fields="messages.limit(%d){created_time,from,message}" % n)
+    return list(reversed((r.get("messages") or {}).get("data", [])))
+
+
+def send_dm(cfg, username, text, go=False):
+    """Text DM to someone who wrote to us in the last 24 h. Dry run unless go."""
+    if len(text.encode()) > MAX_DM_BYTES:
+        raise SystemExit("message is %d bytes, limit %d" % (len(text.encode()), MAX_DM_BYTES))
+    conv = find_conversation(cfg, username)
+    them = other_party(cfg, conv)
+    msgs = thread(cfg, conv["id"], 20)
+    theirs = [m for m in msgs if (m.get("from") or {}).get("id") == them.get("id")]
+    for m in msgs[-5:]:
+        print("  [%s] %s: %s" % (m.get("created_time", "")[:16], (m.get("from") or {}).get("username", "?"),
+                                 (m.get("message") or "").replace("\n", " ")))
+    print("To @%s: %s" % (them.get("username"), text))
+    if not theirs:
+        raise SystemExit("@%s has never messaged us; Meta only allows replies" % them.get("username"))
+    last = datetime.strptime(theirs[-1]["created_time"], "%Y-%m-%dT%H:%M:%S%z")
+    age = (datetime.now(timezone.utc) - last).total_seconds()
+    if age > DM_WINDOW:
+        raise SystemExit("their last message is %.0f h old; the 24 h reply window is closed" % (age / 3600))
+    if not go:
+        print("(dry run; add --go to send)")
+        return None
+    r = api_json(cfg, "me/messages", {"recipient": {"id": them["id"]}, "message": {"text": text}})
+    print("Sent, message id %s" % r.get("message_id"))
+    return r.get("message_id")
+
+
 # ---------- CLI ----------
 
 def clean_token(raw):
@@ -599,6 +724,67 @@ def cmd_insights(args):
         print("%-28s %s" % (k, v))
 
 
+def cmd_account(args):
+    cfg = session()
+    me = api(cfg, "GET", "me", fields="username,followers_count,follows_count,media_count")
+    print("@%s  followers %s  following %s  posts %s" % (me.get("username"), me.get("followers_count"),
+                                                          me.get("follows_count"), me.get("media_count")))
+    print("last %d days:" % min(args.days, 30))
+    for k, v in account_insights(cfg, args.days).items():
+        print("  %-22s %s" % (k, v))
+    for b in args.demographics or []:
+        print("followers by %s (%s):" % (b, args.timeframe))
+        try:
+            rows = sorted(follower_demographics(cfg, b, args.timeframe).items(), key=lambda x: -x[1])
+        except RuntimeError as e:
+            print("  %s" % e)
+            continue
+        for k, v in rows[:15]:
+            print("  %-22s %s" % (k, v))
+
+
+def cmd_commenting(args):
+    print("Comments on %s -> %s" % (args.shortcode, args.state))
+    if not args.go:
+        sys.exit("(dry run) add --go to change it")
+    set_commenting(session(), args.shortcode, args.state == "on")
+    print("Done")
+
+
+def cmd_comment_mod(args):
+    cfg = session()
+    c = one_comment(cfg, args.shortcode, args.username, args.match)
+    act = "delete" if args.cmd == "delete-comment" else ("show" if args.show else "hide")
+    print("Comment: %s\nAction:  %s" % (c.get("text", "").replace("\n", " "), act))
+    if not args.go:
+        sys.exit("(dry run) add --go to %s it" % act)
+    if act == "delete":
+        api(cfg, "DELETE", c["id"])
+    else:
+        api(cfg, "POST", c["id"], hide="false" if args.show else "true")
+    print("Done")
+
+
+def cmd_dms(args):
+    cfg = session()
+    for c in conversations(cfg)[:args.n]:
+        last = ((c.get("messages") or {}).get("data") or [{}])[0]
+        print("%s  @%-22s %s: %s" % (c.get("updated_time", "")[:16], other_party(cfg, c).get("username", "?"),
+                                    (last.get("from") or {}).get("username", "?"),
+                                    (last.get("message") or "").replace("\n", " ")[:80]))
+
+
+def cmd_thread(args):
+    cfg = session()
+    for m in thread(cfg, find_conversation(cfg, args.username)["id"], args.n):
+        print("[%s] %s: %s" % (m.get("created_time", "")[:16], (m.get("from") or {}).get("username", "?"),
+                               (m.get("message") or "").replace("\n", " ")))
+
+
+def cmd_dm(args):
+    send_dm(session(), args.username, args.text, args.go)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -639,6 +825,38 @@ def main():
     ins = sub.add_parser("insights", help="metrics of one post")
     ins.add_argument("shortcode")
     ins.set_defaults(fn=cmd_insights)
+    ac = sub.add_parser("account", help="account totals: followers, reach, views, engagement, follows/unfollows")
+    ac.add_argument("--days", type=int, default=7, help="window, max 30 (default 7)")
+    ac.add_argument("--demographics", nargs="+", choices=["age", "gender", "country", "city"],
+                    help="follower split by these")
+    ac.add_argument("--timeframe", default="this_month", help="demographics timeframe (default this_month)")
+    ac.set_defaults(fn=cmd_account)
+    ce = sub.add_parser("commenting", help="turn comments on a post on or off")
+    ce.add_argument("shortcode")
+    ce.add_argument("state", choices=["on", "off"])
+    ce.add_argument("--go", action="store_true", help="really change it")
+    ce.set_defaults(fn=cmd_commenting)
+    for name, hlp in (("hide-comment", "hide (or --show) one comment"), ("delete-comment", "delete one comment")):
+        p = sub.add_parser(name, help=hlp)
+        p.add_argument("shortcode")
+        p.add_argument("username", help="commenter username")
+        p.add_argument("--match", help="part of the comment text, when the person left several")
+        if name == "hide-comment":
+            p.add_argument("--show", action="store_true", help="unhide instead")
+        p.add_argument("--go", action="store_true", help="really do it")
+        p.set_defaults(fn=cmd_comment_mod)
+    dl = sub.add_parser("dms", help="DM conversations, newest first")
+    dl.add_argument("n", nargs="?", type=int, default=20)
+    dl.set_defaults(fn=cmd_dms)
+    th = sub.add_parser("thread", help="messages with one person")
+    th.add_argument("username")
+    th.add_argument("n", nargs="?", type=int, default=20)
+    th.set_defaults(fn=cmd_thread)
+    dm = sub.add_parser("dm", help="reply to a DM (only within 24 h of their last message)")
+    dm.add_argument("username")
+    dm.add_argument("text")
+    dm.add_argument("--go", action="store_true", help="really send it")
+    dm.set_defaults(fn=cmd_dm)
     args = ap.parse_args()
     args.fn(args)
 

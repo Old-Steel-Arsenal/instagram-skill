@@ -1,6 +1,8 @@
 # instagram-skill
 
-A [Claude Code](https://claude.com/claude-code) skill (and plain CLI) for running an Instagram professional account through Meta's official Graph API (Instagram API with Instagram Login): post Reels and photo carousels, read and reply to comments, pull per-post metrics.
+A [Claude Code](https://claude.com/claude-code) skill (and plain CLI) for running an Instagram professional account through Meta's official Graph API (Instagram API with Instagram Login): post Reels and photo carousels, read, reply to, hide and delete comments, turn comments on or off, read and answer DMs, pull per-post and account metrics (including follower demographics).
+
+Not possible through this API: deleting a post (Facebook Login only) and editing a published caption.
 
 - One Python file, standard library only. No third-party SDK, no hosted service: your token stays on your machine.
 - Media goes to Meta through a short-lived [cloudflared](https://github.com/cloudflare/cloudflared) quick tunnel, so no S3 bucket or web server is needed.
@@ -27,7 +29,13 @@ python3 instagram.py media 10
 python3 instagram.py comments DfISX5MEjPT
 python3 instagram.py reply DfISX5MEjPT someuser "Thanks!" --go
 python3 instagram.py insights DfISX5MEjPT
+python3 instagram.py account --days 30 --demographics country age
+python3 instagram.py hide-comment DfISX5MEjPT spammer --go
+python3 instagram.py dms
+python3 instagram.py dm someuser "Thanks for reaching out!" --go
 ```
+
+Offline self-test: `python3 test_instagram.py`.
 
 In Claude Code, just ask ("post this Reel to Instagram", "reply to the comments on my last post"); [SKILL.md](SKILL.md) tells Claude to show you the caption and checks and wait for your go-ahead before anything is published.
 

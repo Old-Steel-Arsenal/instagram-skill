@@ -16,12 +16,22 @@ python3 instagram.py media [N]                # newest N posts: date, shortcode,
 python3 instagram.py comments <shortcode>     # comments and existing replies
 python3 instagram.py reply <shortcode> <username> "text" [--match "part of their comment"] [--go]
 python3 instagram.py insights <shortcode>     # views, reach, likes, comments, shares, saves, watch time, skip rate
+python3 instagram.py account [--days 7] [--demographics age gender country city] [--timeframe this_month]
+                                              # followers/following/posts + reach, views, engagement, follows/unfollows
+python3 instagram.py commenting <shortcode> on|off [--go]                 # the only edit the API allows on a post
+python3 instagram.py hide-comment <shortcode> <username> [--match S] [--show] [--go]
+python3 instagram.py delete-comment <shortcode> <username> [--match S] [--go]
+python3 instagram.py dms [N]                  # conversations, newest first, with the last message
+python3 instagram.py thread <username> [N]    # messages with one person
+python3 instagram.py dm <username> "text" [--go]    # reply only, within 24 h of their last message
 ```
+
+Not possible with this token: **deleting a post** (Meta only offers it through Instagram API with Facebook Login, graph.facebook.com + a Page-linked token) and **editing a published caption** (no login type supports it). Delete it in the app instead.
 
 ## Rules
 
 - **Posting, carousels and replies are two-step.** Run without `--go` first, show the user the caption, the check results and the cover, and wait for a clear "post it". Then add `--go`. A post is public; confirm each one on its own, an earlier yes for a different post does not count.
-- Direct messages are read-only here. Replying to a DM is speaking for the account owner.
+- **DMs, comment hiding/deleting and the comments switch are writes too**: dry run, show the user exactly what will be sent or changed, wait for a yes, then `--go`. A DM speaks for the account owner; draft it, never send unreviewed text. `dm` only works within 24 h of the person's last message (Meta's window) and caps text at 1000 bytes. `delete-comment` cannot be undone; prefer `hide-comment`.
 - `reply` prefixes `@username`, refuses when our account already replied under that comment, and refuses when 0 or 2+ comments match (use `--match`).
 - The script only enforces Meta's hard limits: caption <=2200 chars, <=30 hashtags, <=20 mentions; Reels video spec; carousel images JPEG, <=8 MB, aspect 4:5 to 1.91:1. House rules (words to avoid, links, language) belong to the caller.
 

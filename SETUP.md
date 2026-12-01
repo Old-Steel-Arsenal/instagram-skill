@@ -16,7 +16,7 @@ Instagram app -> Settings -> Account type and tools. It must say Business or Cre
 
 1. Under "Generate access tokens" click **Add account** and log in to the Instagram account.
    - If it asks for a tester first: **App roles -> Roles -> Add Instagram tester** with the username, then in the Instagram app: Settings -> Website permissions -> Apps and websites -> **Tester invites** -> accept. Then add the account again.
-2. Permissions: at least `instagram_business_basic` and `instagram_business_content_publish`. Add `instagram_business_manage_comments` for `comments`/`reply` and `instagram_business_manage_insights` for `insights`.
+2. Permissions: at least `instagram_business_basic` and `instagram_business_content_publish`. Add `instagram_business_manage_comments` for `comments`/`reply`/`hide-comment`/`delete-comment`/`commenting`, `instagram_business_manage_insights` for `insights`/`account`, and `instagram_business_manage_messages` for `dms`/`thread`/`dm`. After adding a permission, generate a new token and run `setup` again.
 3. Click **Generate token** next to the account and copy it (60-day long-lived token; the script refreshes it).
 4. Reading other people's comments needs the app switched to **Live** mode (in development mode the comments edge only returns accounts with an app role). Live mode needs a privacy-policy URL and a data-deletion URL in App settings -> Basic.
 
