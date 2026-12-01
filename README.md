@@ -1,0 +1,48 @@
+# instagram-skill
+
+A [Claude Code](https://claude.com/claude-code) skill (and plain CLI) for running an Instagram professional account through Meta's official Graph API (Instagram API with Instagram Login): post Reels and photo carousels, read and reply to comments, pull per-post metrics.
+
+- One Python file, standard library only. No third-party SDK, no hosted service: your token stays on your machine.
+- Media goes to Meta through a short-lived [cloudflared](https://github.com/cloudflare/cloudflared) quick tunnel, so no S3 bucket or web server is needed.
+- Off-spec videos are re-encoded to Meta's Reels spec with ffmpeg; good audio is copied untouched.
+- Every write is a dry run unless you pass `--go`.
+
+## Install
+
+```bash
+git clone https://github.com/Old-Steel-Arsenal/instagram-skill ~/.claude/skills/instagram
+brew install ffmpeg cloudflared
+```
+
+Then follow [SETUP.md](SETUP.md) to get a token.
+
+## Use
+
+```bash
+python3 instagram.py status
+python3 instagram.py reel clip.mp4 --caption-file caption.txt --cover cover.jpg          # dry run
+python3 instagram.py reel clip.mp4 --caption-file caption.txt --cover cover.jpg --go     # post
+python3 instagram.py carousel 1.jpg 2.jpg 3.jpg --caption "Three photos" --go
+python3 instagram.py media 10
+python3 instagram.py comments DfISX5MEjPT
+python3 instagram.py reply DfISX5MEjPT someuser "Thanks!" --go
+python3 instagram.py insights DfISX5MEjPT
+```
+
+In Claude Code, just ask ("post this Reel to Instagram", "reply to the comments on my last post"); [SKILL.md](SKILL.md) tells Claude to show you the caption and checks and wait for your go-ahead before anything is published.
+
+As a library:
+
+```python
+import sys; sys.path.insert(0, "/path/to/instagram-skill")
+import instagram
+cfg = instagram.session()
+rec = instagram.publish_reel(cfg, "clip.mp4", "caption", cover="cover.jpg")
+print(rec["permalink"])
+```
+
+Requires macOS or Linux with Python 3.9+, `ffprobe`/`ffmpeg`, `cloudflared`, `curl` and `dig` (carousel image checks use macOS `sips`).
+
+## License
+
+MIT
