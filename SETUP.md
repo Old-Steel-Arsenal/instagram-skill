@@ -32,7 +32,7 @@ python3 ~/.claude/skills/instagram/instagram.py doctor
 
 Install whatever the **Tools** section marks ✗ (on a Mac: `brew install ffmpeg cloudflared`). The token check will fail at this point; that's expected.
 
-✓ Check: every tool shows ✓ (`sips` is only needed on macOS for carousels).
+✓ Check: every tool shows ✓.
 
 ## Step 1 – Instagram professional account
 

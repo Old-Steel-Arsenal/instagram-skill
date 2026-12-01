@@ -58,4 +58,4 @@ Not possible with this token: **deleting a post** (Meta only offers it through I
 - Off-spec video is re-encoded (x264 crf 17, maxrate 22M); AAC <=48 kHz audio is copied untouched.
 - Long-lived tokens last 60 days; the script refreshes after 20. `code 190` = token invalid, run `setup` again. `code 9004` or "media could not be fetched" = tunnel hiccup, run again.
 - The API has no scheduling; use a scheduled task that runs `--go` at the time.
-- As a library: `sys.path.insert(0, <this folder>); import instagram` -> `session()`, `api()`, `paged()`, `publish_reel()`, `publish_carousel()`, `reply_to()`, `post_insights()`.
+- As a library (for code the user writes): `sys.path.insert(0, <this folder>); import instagram` -> `session()`, `api()`, `paged()`, `post_insights()`, `account_insights()` for reads; `publish_reel()`, `publish_carousel()`, `reply_to(go=True)`, `send_dm(go=True)` write. **Claude never calls the write functions directly** (no `python3 -c` / ad-hoc scripts): anything that publishes, sends, hides or deletes goes through the CLI with `--go`, after the user's yes, so it is visible and the confirmation hook can see it.

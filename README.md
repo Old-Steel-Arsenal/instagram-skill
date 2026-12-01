@@ -49,7 +49,7 @@ rec = instagram.publish_reel(cfg, "clip.mp4", "caption", cover="cover.jpg")
 print(rec["permalink"])
 ```
 
-Requires macOS or Linux with Python 3.9+, `ffprobe`/`ffmpeg`, `cloudflared`, `curl` and `dig` (carousel image checks use macOS `sips`).
+Requires macOS or Linux with Python 3.9+, `ffprobe`/`ffmpeg`, `cloudflared`, `curl` and `dig`.
 
 ## License
 

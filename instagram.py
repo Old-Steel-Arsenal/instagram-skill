@@ -24,6 +24,7 @@ import getpass
 import http.server
 import json
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -226,6 +227,32 @@ def make_compliant(src, info, workdir):
     return dst
 
 
+def jpeg_size(path):
+    """(width, height) from the JPEG's SOF header; stdlib only, works on any OS."""
+    with open(path, "rb") as f:
+        if f.read(2) != b"\xff\xd8":
+            raise ValueError("not a JPEG")
+        while True:
+            b = f.read(1)
+            if not b:
+                raise ValueError("no SOF marker")
+            if b != b"\xff":
+                continue
+            marker = f.read(1)
+            while marker == b"\xff":                       # fill bytes
+                marker = f.read(1)
+            m = marker[0] if marker else 0
+            if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7:      # markers without a length
+                continue
+            size = int.from_bytes(f.read(2), "big")
+            if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+                f.read(1)                                    # precision
+                h = int.from_bytes(f.read(2), "big")
+                w = int.from_bytes(f.read(2), "big")
+                return w, h
+            f.seek(size - 2, 1)
+
+
 def image_issues(paths):
     """Carousel photo checks: 2-20 JPEGs, ≤8 MB, aspect 4:5 to 1.91:1. Prints one line per image."""
     blockers = []
@@ -238,8 +265,11 @@ def image_issues(paths):
             continue
         if os.path.getsize(path) > MAX_COVER_BYTES:
             blockers.append("%s is over 8 MB" % n)
-        w, h = [int(x) for x in subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path],
-                capture_output=True, text=True).stdout.split()[-3::2]]
+        try:
+            w, h = jpeg_size(path)
+        except (OSError, ValueError) as e:
+            blockers.append("%s: can't read JPEG size (%s)" % (n, e))
+            continue
         if not 0.8 - 0.01 <= w / h <= 1.91:
             blockers.append("%s is %dx%d, aspect must be between 4:5 and 1.91:1" % (n, w, h))
         print("  %s  %dx%d  %.1f MB" % (n, w, h, os.path.getsize(path) / 1e6))
@@ -250,6 +280,7 @@ def image_issues(paths):
 
 class Tunnel:
     """Serve one directory on 127.0.0.1 and expose it through a cloudflared quick tunnel."""
+    START_TIMEOUT = 60   # seconds for cloudflared to print its URL
 
     def __init__(self, directory):
         self.directory = directory
@@ -266,18 +297,20 @@ class Tunnel:
         self.proc = subprocess.Popen(
             ["cloudflared", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:%d" % port],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        deadline = time.time() + 60
-        for line in self.proc.stderr:
+        lines = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(ln) for ln in self.proc.stderr], daemon=True).start()
+        deadline = time.time() + self.START_TIMEOUT
+        while not self.url and time.time() < deadline:
+            try:
+                line = lines.get(timeout=max(0.1, deadline - time.time()))
+            except queue.Empty:
+                break
             m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
             if m:
                 self.url = m.group(0)
-                break
-            if time.time() > deadline:
-                break
         if not self.url:
             self.__exit__(None, None, None)
-            raise SystemExit("cloudflared gave no temporary URL")
-        threading.Thread(target=lambda: [None for _ in self.proc.stderr], daemon=True).start()
+            raise SystemExit("cloudflared gave no temporary URL within %d s" % self.START_TIMEOUT)
         return self
 
     def wait_reachable(self, path, timeout=300):
@@ -445,7 +478,7 @@ def reply_to(cfg, shortcode, username, text, match=None, go=False):
     """Reply under one person's comment. Refuses when it matches 0 or 2+ comments, or we already replied."""
     user = username.lstrip("@")
     text = text if text.startswith("@") else "@%s %s" % (user, text)
-    errors = [e for e in caption_spec_issues(text)[0] if "@" not in e]
+    errors = caption_spec_issues(text)[0]
     if errors:
         raise SystemExit("Not sent:\n  " + "\n  ".join(errors))
     mid = media_id_for(cfg, shortcode)
@@ -561,9 +594,19 @@ def conversations(cfg):
                       fields="id,updated_time,participants,messages.limit(1){created_time,from,message}"))
 
 
+def own_identity(cfg):
+    """Ids and current username of our account (the username can change after setup)."""
+    if "_me" not in cfg:
+        me = api(cfg, "GET", "me", fields="id,user_id,username")
+        cfg["_me"] = ([str(x) for x in (me.get("id"), me.get("user_id"), cfg.get("ig_user_id")) if x],   # list: cfg stays JSON-safe
+                      (me.get("username") or "").lower())
+    return cfg["_me"]
+
+
 def other_party(cfg, conv):
+    ids, name = own_identity(cfg)
     return next((p for p in (conv.get("participants") or {}).get("data", [])
-                 if p.get("username") != cfg.get("username")), {})
+                 if str(p.get("id")) not in ids and (p.get("username") or "").lower() != name), {})
 
 
 def find_conversation(cfg, username):
@@ -649,15 +692,25 @@ def cmd_setup(args):
 
 TOOLS = [("ffprobe", "brew install ffmpeg", "reel"), ("ffmpeg", "brew install ffmpeg", "reel"),
          ("cloudflared", "brew install cloudflared", "reel, carousel"), ("curl", "install curl", "reel, carousel"),
-         ("dig", "install bind / dnsutils", "reel, carousel"), ("sips", "macOS only", "carousel image checks")]
-# (permission, what needs it, probe) - each probe is the cheapest read that needs only that permission
+         ("dig", "install bind / dnsutils", "reel, carousel")]
+# (permission, what needs it, probe) - each probe is the cheapest read that needs only that permission;
+# a probe returning UNKNOWN means it couldn't test (e.g. no posts yet)
+UNKNOWN = object()
+
+
+def _probe_comments(c):
+    media = api(c, "GET", "me/media", fields="id", limit=1).get("data", [])
+    if not media:
+        return UNKNOWN
+    return api(c, "GET", "%s/comments" % media[0]["id"], fields="id", limit=1)
+
+
 PERMS = [
     ("instagram_business_basic", "everything", lambda c: api(c, "GET", "me", fields="username")),
     ("instagram_business_content_publish", "reel, carousel, status",
      lambda c: api(c, "GET", "%s/content_publishing_limit" % c["ig_user_id"], fields="quota_usage")),
     ("instagram_business_manage_comments", "comments, reply, hide/delete-comment, commenting",
-     lambda c: [api(c, "GET", "%s/comments" % m["id"], fields="id", limit=1)
-                for m in api(c, "GET", "me/media", fields="id", limit=1).get("data", [])]),
+     _probe_comments),
     ("instagram_business_manage_insights", "insights, account",
      lambda c: api(c, "GET", "%s/insights" % c["ig_user_id"], metric="reach", period="day",
                    metric_type="total_value", since=int(time.time()) - 2 * 86400, until=int(time.time()) - 86400)),
@@ -672,7 +725,7 @@ def cmd_doctor(_args):
     print("Tools")
     for tool, fix, used in TOOLS:
         ok = bool(shutil.which(tool))
-        bad |= not ok and tool != "sips"
+        bad |= not ok
         print("  %s %-12s %s" % ("✓" if ok else "✗", tool, "" if ok else "missing (%s; needed for %s)" % (fix, used)))
     print("Token")
     if not os.path.exists(CONFIG):
@@ -680,13 +733,15 @@ def cmd_doctor(_args):
         sys.exit(1)
     cfg = load_config()
     age = (datetime.now(timezone.utc) - datetime.fromisoformat(cfg["token_saved_at"])).days if cfg.get("token_saved_at") else None
-    print("  ✓ @%s, saved %s days ago%s" % (cfg.get("username"), age,
-                                            " (refreshed automatically after 20; dies at 60 if unused)" if age is not None else ""))
+    print("  ✓ @%s, %s" % (cfg.get("username"), "save date unknown" if age is None else
+                            "saved %d days ago (refreshed automatically after 20; dies at 60 if unused)" % age))
     print("Permissions")
     for perm, used, probe_fn in PERMS:
         try:
-            probe_fn(cfg)
-            print("  ✓ %-38s %s" % (perm, used))
+            if probe_fn(cfg) is UNKNOWN:
+                print("  ? %-38s %s\n      can't test yet: the account has no posts" % (perm, used))
+            else:
+                print("  ✓ %-38s %s" % (perm, used))
         except RuntimeError as e:
             msg = str(e)
             hint = ("token expired or revoked: generate a new one, run setup" if "code 190" in msg else
@@ -710,6 +765,8 @@ def cmd_status(_args):
 
 def read_caption(args):
     if args.caption_file:
+        if not os.path.isfile(args.caption_file):
+            sys.exit("caption file not found: %s" % args.caption_file)
         with open(args.caption_file, encoding="utf-8") as f:
             return f.read().strip()
     return (args.caption or "").strip()
